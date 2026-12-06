@@ -1,0 +1,2 @@
+test/e2e/results/*
+!test/e2e/results/.gitkeep
