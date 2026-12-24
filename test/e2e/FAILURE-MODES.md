@@ -82,6 +82,32 @@ Contract: `.context/queues-wire-protocol.md` §1 (snapshot) and §2 (job datagra
 | E3 | Non-unix build (Windows) fails to compile. | design: `//go:build unix` sender + no-op stub; [build-xplat] builds the module for linux and windows and runs `go vet`. |
 | E4 | E2E leaves containers, temp dirs or sockets behind, or touches someone else's. | design: the exit trap removes only the container ID / network it created and its own temp dir. Not asserted by the script; checked by hand after the runs (no `dqgo` containers, networks or temp dirs left). |
 
+## F. Failed jobs command (`depfloy:queue-failed`)
+
+Laravel Go stores one text per failed job, `err.Error()`. There is no type name and no stack trace
+in the table, so `exception` and `trace` are always `null` and the text is `message`.
+
+| # | Failure | Check |
+|---|---|---|
+| F1 | The error text or the payload leaks into `list`, for example by filling `exception` from the text. | [failed-leak] payload and message markers are in every failed job and in no `list` line; [failed-schema] forbids extra keys. |
+| F2 | Paging skips or repeats a job when rows are added or removed between pages. | [*-pages] a new failure and a delete (of the cursor's own job) between two pages; ids unique, `next:null` at the end. |
+| F3 | A filter is ignored, applied after paging, or `--job` matches a prefix or text inside the job's data. | [*-filters] every filter alone and all together; a prefix; the marker stored in the payload. |
+| F4 | `list` reads every payload; a large table exhausts memory. | [failed-large] 20,000 rows with 20 KB payloads with peak RSS < 150 MB. |
+| F5 | `failed_at` / `--since` / `--until` shifted by a timezone, or the boundaries exclusive. | [*-list], [*-filters] process runs with `TZ=Asia/Tokyo`; window and boundary checks. |
+| F6 | `id` is the row number, which `queue:retry` does not accept. | [*-queue-retry] an id from `list` is given to `queue:retry`. |
+| F7 | `show` prints the payload without `--payload`; long values cut inside a character. | [*-show], [*-show-big] |
+| F8 | Retry deletes the record although the push failed. | [failed-kept] Redis unreachable, undefined connection, unreadable payload: in `failed`, record kept. |
+| F9 | Retry on `sync` runs the job inside this command, on `discard`/`null` drops it; the record is deleted either way. | [failed-kept] refused, record kept. |
+| F10 | Retry goes to the default connection or queue, or the same id twice queues it twice. | [*-retry] job of `redis:reports` while the default is `database`; `retry <id> <id>` gives one queued job, which then succeeds. |
+| F11 | Unknown ids reported as done. | [*-retry], [*-forget] in `missing`. |
+| F12 | Bulk is unbounded, or retries a job that failed again during the bulk. | [failed-bulk] 1,001 rows: `done:1000, more:true`, then `done:1`. Ids are read first, oldest first. |
+| F13 | No target, `--job=` or `all` acts on everything. | [failed-args] errors or `missing`; row count unchanged. |
+| F14 | Bad arguments answered with text and exit 2 by the framework's parser. | [failed-args] JSON for everything the command can see. An option it does not have, and an option without a value, are refused by the framework before the command runs: **not JSON**, exit 2 ([failed-args-framework] pins this). |
+| F15 | Failed jobs are not kept (`Discard`, or no database): panic on the nil store, or "empty". | [failed-discard] an app built with `Discard: true`: `supported:false`, `not kept`. |
+| F16 | Store down: driver text with host or path reaches the output, or an empty list. | [failed-down] missing table and a corrupt database at a path holding a marker: `store unavailable`; marker on neither stream. |
+| F17 | SQL differs per database (`instr` / `strpos`, casts, timestamps). | [pgsql-*], [mysql-*] the same checks on PostgreSQL and MySQL containers. MariaDB **not covered**. |
+| F18 | A job that fails again before its old record is deleted loses the new record. | **not covered**: `Queue.Retry` pushes and then deletes by job id, as `queue:retry` does. |
+
 ## Found by the E2E while building (both fixed)
 
 1. **Data race in the sender** ([race], run `20261205T163424Z`): one `*syscall.SockaddrUnix` was
