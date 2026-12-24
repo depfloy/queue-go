@@ -6,4 +6,7 @@ var All = []any{
 	DoomedJob{},
 	ReleaserJob{},
 	DeleterJob{},
+	FixableJob{},
+	FixableJobTwo{},
+	BigJob{},
 }

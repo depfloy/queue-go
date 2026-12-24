@@ -10,6 +10,8 @@
 # Env:   SKELETON_DIR=/path         use a local checkout of laravel/go instead of cloning
 #        KEEP_WORKDIR=1             keep the temp dir for debugging
 #        REDIS_IMAGE=redis:7-alpine
+#        DATABASES="pgsql mysql"    engines for the failed jobs phase besides sqlite (empty skips)
+#        ONLY=failed                run only the build and the failed jobs phase
 #        EXTERNAL_REDIS=host:port   use an existing disposable Redis instead of starting a container
 #                                   (used by linux.sh; the backend-down check is then skipped)
 #
@@ -35,6 +37,7 @@ APP="$WORK/app"
 TOOLS="$WORK/tools"
 REDIS_CID=""
 RECEIVER_PID=""
+DB_CIDS=()
 PASSED=0
 FAILED=0
 MARKER="PAYLOAD-MARKER-$RANDOM$RANDOM"
@@ -57,6 +60,7 @@ die() { log "ABORT: $*"; FAILED=$((FAILED + 1)); finish; }
 cleanup() {
   [ -n "$RECEIVER_PID" ] && kill "$RECEIVER_PID" 2>/dev/null
   [ -n "$REDIS_CID" ] && docker rm -f "$REDIS_CID" >/dev/null 2>&1
+  [ ${#DB_CIDS[@]} -gt 0 ] && docker rm -f "${DB_CIDS[@]}" >/dev/null 2>&1
   if [ "${KEEP_WORKDIR:-0}" = 1 ]; then log "workdir kept: $WORK"; else rm -rf "$WORK"; fi
 }
 finish() {
@@ -140,11 +144,11 @@ else
 fi
 log "skeleton: laravel/go@$SKELETON_SHA"
 
-# The only edits to the scaffold: sqlite instead of postgres (as installation.md describes), the
-# one registration line, and the test's own jobs and dispatch command.
+# The only edits to the scaffold: the sqlite and mysql drivers next to postgres, the
+# one registration line, a switch for discarding failed jobs, and the test's own jobs and dispatch command.
 BOOT="$APP/bootstrap/app.go"
 cp "$BOOT" "$BOOT.orig"
-perl -0pi -e 's#"go.laravel.com/db/postgres"#"go.laravel.com/db/sqlite"#; s#postgres\.Driver#sqlite.Driver#; s#\n\tlaravel "go.laravel.com"\n#\n\tdepfloyqueue "github.com/depfloy/queue-go"\n\tlaravel "go.laravel.com"\n#; s#\treturn laravel.Options\{\n#\treturn laravel.Options{\n\t\tPackages: []laravel.Package{depfloyqueue.New()},\n#' "$BOOT"
+perl -0pi -e 's#"go.laravel.com/db/postgres"#"go.laravel.com/db/mysql"\n\t"go.laravel.com/db/postgres"\n\t"go.laravel.com/db/sqlite"#; s#postgres\.Driver#sqlite.Driver, postgres.Driver, mysql.Driver#; s#\n\tlaravel "go.laravel.com"\n#\n\tdepfloyqueue "github.com/depfloy/queue-go"\n\tlaravel "go.laravel.com"\n#; s#\treturn laravel.Options\{\n#\treturn laravel.Options{\n\t\tPackages: []laravel.Package{depfloyqueue.New()},\n\t\tConfigure: func(cfg *config.Config, env *config.Env) { cfg.Queue.Failed.Discard = env.String("E2E_DISCARD", "") != "" },\n#' "$BOOT"
 diff -u "$BOOT.orig" "$BOOT" >"$RESULTS/bootstrap.diff"; rm -f "$BOOT.orig"
 grep -q 'depfloyqueue.New()' "$BOOT" || die "registration line not inserted"
 cp "$E2E_DIR/testdata/app/jobs/e2e.go" "$APP/jobs/e2e.go"
@@ -173,7 +177,7 @@ if [ -n "${EXTERNAL_REDIS:-}" ]; then
   log "redis: external $REDIS_ADDR"
 else
   REDIS_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
-  REDIS_CID=$(docker run -d --rm --name "dqgo-e2e-$STAMP-$$" -p "127.0.0.1:$REDIS_PORT:6379" "$REDIS_IMAGE") \
+  REDIS_CID=$(docker run -d --rm --name "${CONTAINER_PREFIX:-dqgo-e2e}-$STAMP-$$" -p "127.0.0.1:$REDIS_PORT:6379" "$REDIS_IMAGE") \
     || die "could not start redis container"
   REDIS_ADDR=127.0.0.1:$REDIS_PORT
   log "redis: container ${REDIS_CID:0:12} on $REDIS_ADDR"
@@ -204,6 +208,9 @@ collect_snap() { cat "$1" >>"$SNAPS"; }
 
 dispatch() { (cd "$APP" && ./app e2e:dispatch --secret "$MARKER" "$@") >>"$RESULTS/dispatch.log" 2>&1 || die "dispatch failed: $*"; }
 
+. "$E2E_DIR/failed-jobs.sh"
+
+if [ "${ONLY:-}" != failed ]; then
 # --- §1 snapshot ---------------------------------------------------------------------------------
 log ""
 log "== snapshot (database + redis)"
@@ -370,5 +377,6 @@ check schema "every snapshot line and datagram validates against v1.schema.json"
   "$TOOLS/check" schema -schema "$SCHEMA" "$SNAPS" "$EVENTS_ALL"
 check schema-nonempty "schema check saw both kinds" \
   bash -c "[ -s '$SNAPS' ] && [ -s '$EVENTS_ALL' ]"
+fi
 
 finish

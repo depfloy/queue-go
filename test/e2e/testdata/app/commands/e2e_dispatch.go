@@ -3,6 +3,7 @@ package commands
 import (
 	"context"
 	"flag"
+	"strings"
 	"time"
 
 	"go.laravel.com/console"
@@ -23,6 +24,9 @@ type E2EDispatch struct {
 	doomed     int
 	releaser   int
 	deleter    int
+	fixable    int
+	fixableTwo int
+	big        int
 }
 
 func (*E2EDispatch) Name() string        { return "e2e:dispatch" }
@@ -39,6 +43,9 @@ func (d *E2EDispatch) Flags(flags *flag.FlagSet) {
 	flags.IntVar(&d.doomed, "doomed", 0, "DoomedJob count")
 	flags.IntVar(&d.releaser, "releaser", 0, "ReleaserJob count")
 	flags.IntVar(&d.deleter, "deleter", 0, "DeleterJob count")
+	flags.IntVar(&d.fixable, "fixable", 0, "FixableJob count")
+	flags.IntVar(&d.fixableTwo, "fixable-two", 0, "FixableJobTwo count")
+	flags.IntVar(&d.big, "big", 0, "BigJob count")
 }
 
 func (d *E2EDispatch) Run(ctx context.Context, c *console.Console) error {
@@ -66,6 +73,9 @@ func (d *E2EDispatch) Run(ctx context.Context, c *console.Console) error {
 		{pending, d.doomed, jobs.DoomedJob{Secret: d.secret}},
 		{pending, d.releaser, jobs.ReleaserJob{Secret: d.secret}},
 		{pending, d.deleter, jobs.DeleterJob{Secret: d.secret}},
+		{pending, d.fixable, jobs.FixableJob{Secret: d.secret}},
+		{pending, d.fixableTwo, jobs.FixableJobTwo{Secret: d.secret}},
+		{pending, d.big, jobs.BigJob{Secret: d.secret, Padding: strings.Repeat("a\u00e9", 70_000)}},
 	}
 	for _, s := range steps {
 		if err := push(s.p, s.n, s.job); err != nil {

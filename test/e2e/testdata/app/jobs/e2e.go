@@ -6,7 +6,10 @@ package jobs
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
+	"strings"
 	"time"
 
 	"go.laravel.com/queue"
@@ -76,4 +79,57 @@ type DeleterJob struct{ Secret string }
 
 func (j DeleterJob) Handle(ctx context.Context) error {
 	return queue.Delete()
+}
+
+// fixed reports whether the test has "fixed" the cause of the failures below.
+func fixed() bool {
+	_, err := os.Stat("storage/e2e-fixed")
+
+	return err == nil
+}
+
+func ran(name string) error {
+	f, err := os.OpenFile("storage/e2e-ran.log", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = f.WriteString(name + "\n")
+
+	return err
+}
+
+// FixableJob fails until storage/e2e-fixed exists, then records that it ran.
+type FixableJob struct{ Secret string }
+
+func (FixableJob) JobOptions() queue.Options { return queue.Options{Tries: 1} }
+
+func (j FixableJob) Handle(ctx context.Context) error {
+	if !fixed() {
+		return errors.New("ERRMSG-MARKER not fixed yet " + j.Secret)
+	}
+
+	return ran("FixableJob")
+}
+
+// FixableJobTwo has a name that starts with another job's name.
+type FixableJobTwo struct{ Secret string }
+
+func (FixableJobTwo) JobOptions() queue.Options { return queue.Options{Tries: 1} }
+
+func (j FixableJobTwo) Handle(ctx context.Context) error {
+	if !fixed() {
+		return errors.New("ERRMSG-MARKER not fixed yet " + j.Secret)
+	}
+
+	return ran("FixableJobTwo")
+}
+
+// BigJob has an error text and a payload over the show limits, with multibyte characters.
+type BigJob struct{ Secret, Padding string }
+
+func (BigJob) JobOptions() queue.Options { return queue.Options{Tries: 1} }
+
+func (j BigJob) Handle(ctx context.Context) error {
+	return errors.New(strings.Repeat("a\u00e9", 15_000) + j.Secret)
 }
