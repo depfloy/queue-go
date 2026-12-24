@@ -81,6 +81,7 @@ Contract: `.context/queues-wire-protocol.md` §1 (snapshot) and §2 (job datagra
 | E2 | macOS `net.local.dgram.maxdgram=2048` drops datagrams > 2048 bytes even though the contract allows 4096. | **not covered**; normal datagrams are ~400 bytes. Noted in README. |
 | E3 | Non-unix build (Windows) fails to compile. | design: `//go:build unix` sender + no-op stub; [build-xplat] builds the module for linux and windows and runs `go vet`. |
 | E4 | E2E leaves containers, temp dirs or sockets behind, or touches someone else's. | design: the exit trap removes only the container ID / network it created and its own temp dir. Not asserted by the script; checked by hand after the runs (no `dqgo` containers, networks or temp dirs left). |
+| E5 | Go 1.27.0: a query hangs forever in `database/sql` (`closingMutex.Lock` sleeps after a lost compare-and-swap). Seen in the framework's worker without this module (6 of 50 runs of 300 jobs) and in `forget --job`; 0 of 50 with Go 1.27.4. | run.sh builds with `GOTOOLCHAIN=go1.27.4`; README names the version. |
 
 ## F. Failed jobs command (`depfloy:queue-failed`)
 

@@ -10,6 +10,7 @@
 # Env:   SKELETON_DIR=/path         use a local checkout of laravel/go instead of cloning
 #        KEEP_WORKDIR=1             keep the temp dir for debugging
 #        REDIS_IMAGE=redis:7-alpine
+#        GOTOOLCHAIN=go1.27.4       Go release to build with
 #        DATABASES="pgsql mysql"    engines for the failed jobs phase besides sqlite (empty skips)
 #        ONLY=failed                run only the build and the failed jobs phase
 #        EXTERNAL_REDIS=host:port   use an existing disposable Redis instead of starting a container
@@ -23,6 +24,8 @@ SKELETON_REPO=https://github.com/laravel/go.git
 SKELETON_SHA=6dd8bd22b9d335e55b190aa16f3271e73c97cd25
 REDIS_IMAGE=${REDIS_IMAGE:-redis:7-alpine}
 GO=${GO:-$(command -v go || echo /opt/homebrew/bin/go)}
+# Go 1.27.0 can hang forever in database/sql (a lost wakeup in closingMutex, fixed by 1.27.4).
+export GOTOOLCHAIN=${GOTOOLCHAIN:-go1.27.4}
 
 E2E_DIR=$(cd "$(dirname "$0")" && pwd)
 MODULE_DIR=$(cd "$E2E_DIR/../.." && pwd)

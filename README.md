@@ -3,7 +3,10 @@
 A Laravel Go package that lets Depfloy see the queues of your application: how many jobs are
 waiting, and how each job attempt ended.
 
-Requires `go.laravel.com` v0.2.0 or later (the version it is tested with) and Go 1.27.
+Requires `go.laravel.com` v0.2.0 or later (the version it is tested with) and Go 1.27. Build the app
+with Go 1.27.4 or later: in Go 1.27.0 a database query can wait forever (`database/sql`), in the
+queue worker as well as in the commands below. A `toolchain go1.27.4` line in the app's `go.mod`
+selects it.
 
 ## Install
 
