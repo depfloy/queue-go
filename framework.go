@@ -5,14 +5,17 @@ package depfloyqueue
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"os"
+	"regexp"
 	"runtime/debug"
 	"strings"
 	"time"
 
 	laravel "go.laravel.com"
 	"go.laravel.com/console"
+	"go.laravel.com/db"
 	"go.laravel.com/queue"
 )
 
@@ -35,18 +38,20 @@ func New() *Package { return &Package{} }
 
 var _ laravel.Package = (*Package)(nil)
 
-// Register adds the stats command and, when DEPFLOY_QUEUE_SOCKET is set, the job listeners.
+// Register adds the two commands and, when DEPFLOY_QUEUE_SOCKET is set, the job listeners.
 // Settings are read from app.Env(), which includes .env (the process environment only gets
 // .env later, in App.Run).
 func (*Package) Register(app *laravel.Registrar) error {
 	env := app.Env()
 	drivers := map[string]string{}
+	failed := &failedCommand{drivers: drivers}
 	if cfg := app.Config(); cfg != nil {
+		failed.table, failed.connection = cfg.Queue.Failed.Table, cfg.Queue.Failed.Connection
 		for name, conn := range cfg.Queue.Connections {
 			drivers[name] = conn.Driver
 		}
 	}
-	app.Commands(&statsCommand{watch: env.String(EnvWatch, ""), drivers: drivers})
+	app.Commands(&statsCommand{watch: env.String(EnvWatch, ""), drivers: drivers}, failed)
 
 	if path := env.String(EnvSocket, ""); path != "" {
 		l := &listener{sender: newSender(path), pid: os.Getpid()}
@@ -142,6 +147,195 @@ func (b queueBackend) Sizes(ctx context.Context, connection, name string) (sizes
 	s, ok, err := b.q.Sizes(ctx, connection, name)
 
 	return sizes{Pending: s.Pending, Delayed: s.Delayed, Reserved: s.Reserved, OldestPending: s.OldestPending}, ok, err
+}
+
+// ---- depfloy:queue-failed -------------------------------------------------------------------
+
+type failedCommand struct {
+	table, connection string
+	drivers           map[string]string
+
+	given map[string]string
+}
+
+func (*failedCommand) Name() string { return FailedCommandName }
+
+func (*failedCommand) Description() string {
+	return "List, show, retry or forget failed jobs for Depfloy, as JSON"
+}
+
+// Arguments are all optional here so that a missing one is answered with JSON too.
+func (*failedCommand) Arguments() []laravel.Argument {
+	return []laravel.Argument{
+		{Name: "ACTION", Description: "list, show, retry or forget"},
+		{Name: "ID", Description: "Failed job IDs for show, retry and forget", Many: true},
+	}
+}
+
+// Flags takes every value as text; failed.go checks them, so a bad value is answered with JSON.
+func (c *failedCommand) Flags(flags *flag.FlagSet) {
+	c.given = map[string]string{}
+	given := c.given
+	for _, option := range []struct{ name, usage string }{
+		{"limit", "list: `jobs` per page, 1-200 (default 50)"},
+		{"before", "list: the next `cursor` of the previous page"},
+		{"job", "list, retry, forget: only jobs with exactly this `name`"},
+		{"queue", "list: only this `queue`"},
+		{"connection", "list: only this `connection`"},
+		{"since", "list: failed at or after this unix `time`"},
+		{"until", "list: failed at or before this unix `time`"},
+	} {
+		flags.Func(option.name, option.usage, func(value string) error {
+			given[option.name] = value
+
+			return nil
+		})
+	}
+	flags.BoolFunc("payload", "show: include the job payload", func(value string) error {
+		given["payload"] = value
+
+		return nil
+	})
+}
+
+// Run writes to os.Stdout directly, as the stats command does.
+func (c *failedCommand) Run(ctx context.Context, line *console.Console) error {
+	store := frameworkFailedStore{q: queue.From(ctx), table: c.table, connection: c.connection, drivers: c.drivers}
+	if !runFailed(ctx, store, failedInput{Args: line.Args, Options: c.given}, os.Stdout) {
+		return console.Exit(1)
+	}
+
+	return nil
+}
+
+// frameworkFailedStore reads the failed jobs table. queue.FailedJobs finds, retries and forgets
+// by id, but its only listing loads every payload, so lists query the table directly.
+type frameworkFailedStore struct {
+	q                 *queue.Queue
+	table, connection string
+	drivers           map[string]string
+}
+
+// Kept is false with config.Queue.Failed.Discard and in an application without a database.
+func (s frameworkFailedStore) Kept() bool { return s.q.Failed() != nil }
+
+// failedHead covers the start of a payload: {"version":1,"id":"<uuid>","job":"<name>", …
+const failedHead = 1024
+
+var failedHeadJob = regexp.MustCompile(`^\{"version":\d+,"id":"[^"]*","job":("(?:[^"\\]|\\.)*")`)
+
+func (s frameworkFailedStore) Scan(ctx context.Context, f failedFilter, before int64, desc bool, limit int) ([]failedRow, error) {
+	if s.connection != "" {
+		ctx = db.Connection(ctx, s.connection)
+	}
+	conn := db.From(ctx).Writer()
+	head, contains := "substr(payload, 1, ?)", "instr(payload, ?) > 0"
+	if conn.Dialect() == db.Postgres {
+		head, contains = "substr(payload::text, 1, ?)", "strpos(payload::text, ?) > 0"
+	}
+	q := db.Table(s.table).On(conn).Select("id", "job_id", "connection", "queue", "failed_at").
+		SelectRaw(head+" as payload_head", failedHead).Limit(limit)
+	if desc {
+		q = q.OrderByDesc("id")
+	} else {
+		q = q.OrderBy("id")
+	}
+	switch {
+	case before > 0 && desc:
+		q = q.Where("id", "<", before)
+	case before > 0:
+		q = q.Where("id", ">", before)
+	}
+	if f.Queue != "" {
+		q = q.Where("queue", "=", f.Queue)
+	}
+	if f.Connection != "" {
+		q = q.Where("connection", "=", f.Connection)
+	}
+	if !f.Since.IsZero() {
+		q = q.Where("failed_at", ">=", f.Since)
+	}
+	if !f.Until.IsZero() {
+		// failed_at can hold fractions of the last second.
+		q = q.Where("failed_at", "<", f.Until.Add(time.Second))
+	}
+	if f.Job != "" {
+		// Without the closing quote, because a listed name may be a cut one.
+		q = q.WhereRaw(contains, strings.TrimSuffix(jsonText(f.Job), `"`))
+	}
+	rows, err := q.Get[struct {
+		ID                       int64
+		JobID, Connection, Queue string
+		FailedAt                 time.Time
+		PayloadHead              string
+	}](ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]failedRow, 0, len(rows))
+	for _, r := range rows {
+		row := failedRow{RowID: r.ID, ID: r.JobID, Connection: r.Connection, Queue: r.Queue, FailedAt: r.FailedAt}
+		if m := failedHeadJob.FindStringSubmatch(r.PayloadHead); m != nil && json.Unmarshal([]byte(m[1]), &row.Job) == nil {
+			out = append(out, row)
+			continue
+		}
+		// Another key order (a payload written by something else): read this one payload.
+		payload := r.PayloadHead
+		if len(payload) >= failedHead {
+			if payload, err = db.Table(s.table).On(conn).Where("id", "=", r.ID).Value[string](ctx, "payload"); err != nil {
+				return nil, err
+			}
+		}
+		row.Job = payloadJob(payload)
+		out = append(out, row)
+	}
+
+	return out, nil
+}
+
+func (s frameworkFailedStore) find(ctx context.Context, id string) (queue.FailedJob, bool, error) {
+	job, found, err := s.q.Failed().Find(ctx, queue.JobID(id))
+	// Some databases compare text without case or trailing spaces.
+	return job, found && string(job.ID) == id, err
+}
+
+func (s frameworkFailedStore) Find(ctx context.Context, id string) (failedRecord, bool, error) {
+	job, found, err := s.find(ctx, id)
+
+	return failedRecord{
+		ID: string(job.ID), Connection: job.Connection, Queue: job.Queue,
+		Payload: string(job.Payload), Error: job.Error, FailedAt: job.FailedAt,
+	}, found, err
+}
+
+func (s frameworkFailedStore) Forget(ctx context.Context, id string) (bool, error) {
+	return s.q.Failed().Forget(ctx, queue.JobID(id))
+}
+
+// Retry calls what queue:retry calls: Queue.Retry pushes the job to its own connection and queue
+// and then deletes the record. It would run a sync job right here and drop a discarded one, so
+// those connections are refused.
+func (s frameworkFailedStore) Retry(ctx context.Context, id string) string {
+	job, found, err := s.find(ctx, id)
+	if err != nil || !found {
+		diagnoseFailed(err)
+		return errorUnavailable
+	}
+	if _, configured := s.q.QueueOf(job.Connection); !configured {
+		return reasonUnknownConn
+	}
+	switch s.drivers[job.Connection] {
+	case "sync", "null", "discard":
+		return "connection keeps no jobs"
+	}
+	if job.Name() == "" {
+		return "payload cannot be read"
+	}
+	if err := s.q.Retry(ctx, job); err != nil {
+		return truncate("retry failed: " + errorTypeName(err))
+	}
+
+	return ""
 }
 
 // ---- job events -----------------------------------------------------------------------------

@@ -4,9 +4,10 @@
 //
 //	Packages: []laravel.Package{depfloyqueue.New()},
 //
-// It adds the depfloy:queue-stats console command (queue sizes as JSON lines on stdout) and,
+// It adds the depfloy:queue-stats console command (queue sizes as JSON lines on stdout), the
+// depfloy:queue-failed command (list, show, retry and forget failed jobs, as JSON) and,
 // when DEPFLOY_QUEUE_SOCKET is set, sends one unix datagram per finished job attempt to that
-// socket. It never sends job payloads, arguments or error messages: only the job name and the
+// socket. Datagrams never hold job payloads, arguments or error messages: only the job name and the
 // error's type name.
 //
 // Every name taken from the framework lives in framework.go; the rest of the package uses only
@@ -18,10 +19,12 @@ import "time"
 // Wire protocol v1 names. Each is defined once so a rename is one edit.
 const (
 	// LayerVersion is this module's version, reported as layer_version.
-	LayerVersion = "0.1.0"
+	LayerVersion = "0.2.0"
 
 	// CommandName is the console command that prints queue snapshots.
 	CommandName = "depfloy:queue-stats"
+	// FailedCommandName is the console command that lists, shows, retries and forgets failed jobs.
+	FailedCommandName = "depfloy:queue-failed"
 	// EnvSocket names the unix datagram socket job events go to. Unset or empty: no events.
 	EnvSocket = "DEPFLOY_QUEUE_SOCKET"
 	// EnvWatch lists extra queues to watch, as conn:queue,conn:queue.
@@ -50,6 +53,30 @@ const (
 	rowTimeout = 5 * time.Second
 	// stashLimit bounds the failed-attempt exception types kept until their JobProcessed.
 	stashLimit = 1024
+
+	typeFailedJobs = "failed_jobs"
+	typeFailedJob  = "failed_job"
+	typeResult     = "result"
+	typeError      = "error"
+
+	actionList   = "list"
+	actionShow   = "show"
+	actionRetry  = "retry"
+	actionForget = "forget"
+
+	errorNotFound    = "not found"
+	errorArguments   = "invalid arguments"
+	errorUnavailable = "store unavailable"
+	reasonNotKept    = "not kept"
+
+	failedListDefault = 50
+	failedListMax     = 200
+	// failedBulkMax is the most jobs one retry --job or forget --job handles.
+	failedBulkMax = 1000
+	// failedScanRows is the batch a --job filter reads at a time.
+	failedScanRows     = 500
+	failedMessageBytes = 4096
+	failedPayloadBytes = 65536
 
 	reasonNoDepth     = "driver has no depth query"
 	reasonUnknownConn = "connection is not configured"

@@ -12,7 +12,7 @@ GO_IMAGE=${GO_IMAGE:-golang:1.27-bookworm}
 REDIS_IMAGE=${REDIS_IMAGE:-redis:7-alpine}
 E2E_DIR=$(cd "$(dirname "$0")" && pwd)
 MODULE_DIR=$(cd "$E2E_DIR/../.." && pwd)
-TAG="dqgo-e2e-linux-$(date -u +%Y%m%dT%H%M%SZ)-$$"
+TAG="${CONTAINER_PREFIX:-dqgo-e2e}-linux-$(date -u +%Y%m%dT%H%M%SZ)-$$"
 NET="" REDIS=""
 
 cleanup() {
